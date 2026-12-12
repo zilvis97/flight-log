@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { describe, expect, it } from 'vitest'
-import { FlightDb, undoImport } from './db'
+import { FlightDb, applyDedupe, undoImport } from './db'
+import { planDedupe } from '../domain/dedupe'
 import { ConflictError, syncOnce, type Remote } from './sync'
 import { mergeSnapshots, parseSnapshot, serializeSnapshot, emptySnapshot } from '../domain/snapshot'
 import { csv, importInto, loadRef } from '../test/fixtures'
@@ -77,5 +78,35 @@ describe('syncOnce across two devices', () => {
     const putsBefore = state.puts
     await syncOnce(A, remote); await syncOnce(B, remote)
     expect(state.puts).toBe(putsBefore)
+  })
+})
+
+describe('first sync with the same flights imported on two devices', () => {
+  it('merges the duplicates and removes them everywhere', async () => {
+    const ref = loadRef()
+    const { remote } = fakeRemote()
+    const A = device(), B = device()
+    const file = fakeLog(4, 1)
+    await A.flights.bulkPut(importInto([], file, ref, 'a1').db)
+    const onB = importInto([], file, ref, 'b1').db
+    onB[0] = { ...onB[0], registration: 'YL-ABC' } // B knows one extra detail
+    await B.flights.bulkPut(onB)
+    // A keeps both of a pair it chose to keep inside one import: never folded
+    const keepBoth = importInto([], fakeLog(1, 20), ref, 'a2').db[0]
+    await A.flights.bulkPut([keepBoth, { ...keepBoth, id: 'kept-both-copy' }])
+
+    await syncOnce(A, remote); await syncOnce(B, remote)
+    expect(await B.flights.count()).toBe(10) // 4 + 4 + 2: the bug
+
+    const plan = planDedupe(await B.flights.toArray(), ref)
+    expect(plan.remove).toHaveLength(4)
+    await applyDedupe(plan, B)
+    await syncOnce(B, remote); await syncOnce(A, remote)
+    for (const d of [A, B]) {
+      const fl = await d.flights.toArray()
+      expect(fl).toHaveLength(6)
+      expect(fl.filter((f) => f.registration === 'YL-ABC')).toHaveLength(1) // detail kept from the dropped copy
+    }
+    expect(planDedupe(await A.flights.toArray(), ref).remove).toEqual([])
   })
 })

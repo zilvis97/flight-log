@@ -89,6 +89,17 @@ export async function undoImport(batchId: string, target: FlightDb = db, deleted
   changed()
 }
 
+/** Fold duplicates together: tombstone the extras (so other devices drop them too), update the keepers. */
+export async function applyDedupe(plan: { keep: Flight[]; remove: string[] }, target: FlightDb = db, deletedAt = new Date().toISOString()) {
+  if (!plan.remove.length) return
+  await target.transaction('rw', [target.flights, target.tombstones], async () => {
+    await target.tombstones.bulkPut(plan.remove.map((id) => ({ id, deletedAt })))
+    await target.flights.bulkDelete(plan.remove)
+    await target.flights.bulkPut(plan.keep.map((f) => ({ ...f, updatedAt: deletedAt })))
+  })
+  changed()
+}
+
 /** Create or update a single flight (manual entry / edit). */
 export async function saveFlight(f: Flight) {
   await db.flights.put(f)

@@ -1,5 +1,8 @@
-import { useState, useSyncExternalStore, type FormEvent } from 'react'
-import { db } from '../data/db'
+import { useMemo, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { applyDedupe, db } from '../data/db'
+import { useRefData } from '../data/refContext'
+import { planDedupe } from '../domain/dedupe'
 import { loadConfig, sync } from '../data/syncManager'
 import { parseSnapshot, serializeSnapshot } from '../domain/snapshot'
 import { Button } from '../components/ui'
@@ -14,13 +17,26 @@ export function SettingsPage() {
   const [form, setForm] = useState({ owner: cfg?.owner ?? '', repo: cfg?.repo ?? 'flight-log-data', path: cfg?.path ?? 'flights.json', token: '' })
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const ref = useRefData()
+  const flights = useLiveQuery(() => db.flights.toArray(), [])
+  const dupes = useMemo(() => (flights ? planDedupe(flights, ref) : null), [flights, ref])
+
+  /** Merge duplicates and push the result (tombstones remove them on other devices too). */
+  async function mergeDuplicates(): Promise<number> {
+    const plan = planDedupe(await db.flights.toArray(), ref)
+    await applyDedupe(plan)
+    if (plan.remove.length && sync.getStatus().state !== 'off') await sync.syncNow()
+    return plan.remove.length
+  }
 
   async function connect(e: FormEvent) {
     e.preventDefault()
     setBusy(true); setMsg(null)
     try {
       const desc = await sync.connect({ ...form, owner: form.owner.trim(), repo: form.repo.trim(), path: form.path.trim() || 'flights.json', token: form.token.trim() })
-      setMsg({ ok: true, text: `Connected to ${desc}` })
+      // The same flights imported here and on another device have different ids: fold them together.
+      const merged = await mergeDuplicates()
+      setMsg({ ok: true, text: `Connected to ${desc}${merged ? `; merged ${merged} duplicate flights` : ''}` })
       setForm((f) => ({ ...f, token: '' }))
     } catch (err) { setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) }) }
     setBusy(false)
@@ -88,6 +104,19 @@ export function SettingsPage() {
         )}
         {msg && <p className={`text-sm ${msg.ok ? 'text-emerald-600' : 'text-red-600'}`}>{msg.text}</p>}
       </section>
+
+      {dupes && dupes.remove.length > 0 && (
+        <section className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/40">
+          <h2 className="font-semibold">Duplicates</h2>
+          <p className="text-sm text-zinc-600 dark:text-zinc-400">
+            {dupes.remove.length} flights were imported twice from different files or devices. Merging keeps the most complete
+            copy of each, fills in anything it lacks from the other, and removes the extra copy on every synced device.
+          </p>
+          <Button onClick={async () => { setBusy(true); const n = await mergeDuplicates(); setMsg({ ok: true, text: `Merged ${n} duplicate flights` }); setBusy(false) }} disabled={busy}>
+            Merge {dupes.remove.length} duplicates
+          </Button>
+        </section>
+      )}
 
       <section className="space-y-3">
         <h2 className="font-semibold">Backup</h2>
