@@ -19,6 +19,11 @@ function SyncDot() {
   return <span title={s.message ?? s.state} className={`inline-block h-2 w-2 rounded-full ${color}`} />
 }
 
+function InboxBadge() {
+  const n = useSyncStatus().inboxCount
+  return n ? <span title={`${n} file${n > 1 ? 's' : ''} waiting in the email inbox`} className="ml-1.5 rounded-full bg-sky-600 px-1.5 text-xs font-semibold text-white">{n}</span> : null
+}
+
 const link = ({ isActive }: { isActive: boolean }) =>
   `px-3 py-1.5 rounded-md text-sm ${isActive ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900' : 'text-zinc-600 hover:bg-zinc-200 dark:text-zinc-400 dark:hover:bg-zinc-800'}`
 
@@ -31,7 +36,7 @@ export function App() {
           <span className="mr-4 font-semibold">✈ Flight Log</span>
           <NavLink to="/" end className={link}>Map</NavLink>
           <NavLink to="/flights" className={link}>Flights</NavLink>
-          <NavLink to="/import" className={link}>Import</NavLink>
+          <NavLink to="/import" className={link}>Import<InboxBadge /></NavLink>
           <NavLink to="/settings" className={link}>Settings</NavLink>
           <span className="ml-auto flex items-center gap-3"><SyncDot /><NavLink to="/flights/new" className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900">+ Add flight</NavLink></span>
         </nav>

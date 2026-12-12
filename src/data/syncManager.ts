@@ -1,5 +1,6 @@
 import { db, onLocalChange } from './db'
-import { githubRemote, type GitHubConfig } from './github'
+import { githubRemote, githubRepo, type GitHubConfig } from './github'
+import { listInbox } from './inbox'
 import { syncOnce } from './sync'
 
 export interface SyncStatus {
@@ -7,6 +8,8 @@ export interface SyncStatus {
   repo: string | null
   lastSyncAt: string | null
   message: string | null
+  /** CSVs waiting in the data repo's inbox/ (null = unknown). */
+  inboxCount: number | null
 }
 
 const CFG_KEY = 'flightlog.sync.config'
@@ -26,7 +29,7 @@ class SyncManager {
 
   constructor() {
     const cfg = loadConfig()
-    this.status = { state: cfg ? 'idle' : 'off', repo: cfg ? `${cfg.owner}/${cfg.repo}` : null, lastSyncAt: localStorage.getItem(LAST_KEY), message: null }
+    this.status = { state: cfg ? 'idle' : 'off', repo: cfg ? `${cfg.owner}/${cfg.repo}` : null, lastSyncAt: localStorage.getItem(LAST_KEY), message: null, inboxCount: null }
   }
 
   subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l) } }
@@ -60,6 +63,7 @@ class SyncManager {
         const now = new Date().toISOString()
         localStorage.setItem(LAST_KEY, now)
         this.set({ state: 'idle', lastSyncAt: now, message: r.pushed ? `Uploaded ${r.flights} flights` : `Up to date (${r.flights} flights)` })
+        await this.refreshInbox()
       } catch (e) {
         this.set({ state: 'error', message: e instanceof Error ? e.message : String(e) })
       } finally {
@@ -68,6 +72,19 @@ class SyncManager {
       }
     })()
     return this.running
+  }
+
+  /** Client for the data repo, or null when sync isn't configured. */
+  repo() { const cfg = loadConfig(); return cfg ? githubRepo(cfg) : null }
+
+  async refreshInbox(): Promise<number | null> {
+    const repo = this.repo()
+    if (!repo) return null
+    try {
+      const n = (await listInbox(repo)).length
+      this.set({ inboxCount: n })
+      return n
+    } catch { return null } // inbox is best-effort; sync status already reports access problems
   }
 
   async connect(cfg: GitHubConfig): Promise<string> {
@@ -81,7 +98,7 @@ class SyncManager {
   disconnect() {
     localStorage.removeItem(CFG_KEY)
     localStorage.removeItem(LAST_KEY)
-    this.set({ state: 'off', repo: null, lastSyncAt: null, message: null })
+    this.set({ state: 'off', repo: null, lastSyncAt: null, message: null, inboxCount: null })
   }
 }
 

@@ -1,5 +1,5 @@
 import Papa from 'papaparse'
-import type { CabinClass, FlightInput, FlightReason, SeatType } from './types'
+import type { CabinClass, FlightInput, FlightReason, FlightSource, SeatType } from './types'
 import type { RefData } from './refdata'
 import { airlineId } from './refdata'
 import { deriveTimes } from './time'
@@ -21,11 +21,20 @@ export interface ParsedRow {
   newAirline?: { icao: string | null; iata: string | null; name: string }
 }
 
-/** "Singapore / Changi (SIN/WSSS)" → {iata, icao, name}. Also "Scoot (TR/TGW)", " (/)". */
-export function parseCodes(s: string): { name: string; iata: string | null; icao: string | null } {
-  const m = /^(.*?)\s*\(([^/()]*)\/([^/()]*)\)\s*$/.exec(s ?? '')
-  if (!m) return { name: (s ?? '').trim(), iata: null, icao: null }
-  return { name: m[1].trim(), iata: m[2].trim() || null, icao: m[3].trim() || null }
+/**
+ * "Singapore / Changi (SIN/WSSS)" → {iata, icao, name}. Also "Scoot (TR/TGW)" and " (/)".
+ * Lenient for hand/agent-written files: "Singapore (SIN)", "(WSSS)", or a bare "SIN".
+ * A single code is classified by length: airports IATA 3 / ICAO 4, airlines IATA 2 / ICAO 3.
+ */
+export function parseCodes(s: string, kind: 'airport' | 'airline' = 'airport'): { name: string; iata: string | null; icao: string | null } {
+  const str = (s ?? '').trim()
+  const m = /^(.*?)\s*\(([^/()]*)\/([^/()]*)\)$/.exec(str)
+  if (m) return { name: m[1].trim(), iata: m[2].trim().toUpperCase() || null, icao: m[3].trim().toUpperCase() || null }
+  const single = /^(.*?)\s*\(([A-Za-z0-9]{2,4})\)$/.exec(str) ?? (/^[A-Za-z0-9]{2,4}$/.test(str) ? [str, '', str] : null)
+  if (!single) return { name: str, iata: null, icao: null }
+  const c = single[2].toUpperCase()
+  const [iataLen, icaoLen] = kind === 'airport' ? [3, 4] : [2, 3]
+  return { name: single[1].trim(), iata: c.length === iataLen ? c : null, icao: c.length === icaoLen ? c : null }
 }
 
 /** "Boeing 787-9 (B789)" → {name, type}; " ()" → nulls. */
@@ -47,14 +56,20 @@ const minutes = (s: string | undefined): number | null => {
 }
 const blank = (s: string | undefined) => (s ?? '').trim() || null
 
-export function parseFr24Csv(text: string, ref: RefData, opts: { sourceDetail?: string } = {}): ParsedRow[] {
+export interface ParseOptions { sourceDetail?: string; source?: FlightSource }
+
+/**
+ * myFlightradar24 CSV, plus optional extra columns for files written by hand or by an email agent:
+ * "Booking reference" (or "PNR") and "Status" ("cancelled").
+ */
+export function parseFr24Csv(text: string, ref: RefData, opts: ParseOptions = {}): ParsedRow[] {
   const res = Papa.parse<Record<string, string>>(text.replace(/^﻿/, ''), { header: true, skipEmptyLines: true })
   const missing = ['Date', 'From', 'To'].filter((c) => !res.meta.fields?.includes(c))
   if (missing.length) throw new Error(`Not a myFlightradar24 CSV: missing columns ${missing.join(', ')}`)
-  return res.data.map((raw, i) => parseRow(raw, i + 2, ref, opts.sourceDetail ?? null))
+  return res.data.map((raw, i) => parseRow(raw, i + 2, ref, opts.sourceDetail ?? null, opts.source ?? 'csv_import'))
 }
 
-function parseRow(raw: Record<string, string>, line: number, ref: RefData, sourceDetail: string | null): ParsedRow {
+function parseRow(raw: Record<string, string>, line: number, ref: RefData, sourceDetail: string | null, source: FlightSource): ParsedRow {
   const errors: string[] = []
   const warnings: string[] = []
   const date = (raw['Date'] ?? '').trim()
@@ -70,7 +85,7 @@ function parseRow(raw: Record<string, string>, line: number, ref: RefData, sourc
   if (dest && to.icao && dest.icao !== to.icao) warnings.push(`${to.iata ?? to.icao} resolved to ${dest.iata ?? dest.icao} (code change)`)
 
   const flightNumber = normalizeFlightNumber(raw['Flight number'])
-  const al = parseCodes(raw['Airline'])
+  const al = parseCodes(raw['Airline'], 'airline')
   let airline = null as ReturnType<RefData['resolveAirline']>['airline']
   let newAirline: ParsedRow['newAirline']
   const hasHint = al.icao || al.iata || al.name
@@ -119,7 +134,7 @@ function parseRow(raw: Record<string, string>, line: number, ref: RefData, sourc
     warnings,
     newAirline,
     input: {
-      status: 'flown', // effective flown/upcoming is derived from date; FR24 has no cancelled flag
+      status: /^cancell?ed$/i.test((raw['Status'] ?? '').trim()) ? 'cancelled' : 'flown', // flown/upcoming is derived from date
       flightNumber,
       airlineId: airline?.id ?? (newAirline ? airlineId(newAirline) : null),
       originId: origin!.icao,
@@ -135,9 +150,9 @@ function parseRow(raw: Record<string, string>, line: number, ref: RefData, sourc
       seatType: SEAT[(raw['Seat type'] ?? '').trim()] ?? null,
       cabinClass: CLASS[(raw['Flight class'] ?? '').trim()] ?? null,
       reason: REASON[reasonRaw] ?? null,
-      bookingReference: null,
+      bookingReference: blank(raw['Booking reference'] ?? raw['Booking ref'] ?? raw['PNR'])?.toUpperCase() ?? null,
       note: noteParts.filter(Boolean).join(' ') || null,
-      source: 'csv_import',
+      source,
       sourceDetail,
     },
   }

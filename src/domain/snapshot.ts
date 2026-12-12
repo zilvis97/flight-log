@@ -7,6 +7,8 @@ export interface ImportBatch {
   added: number
   updated: number
   skipped: number
+  /** Flights this batch overwrote, as they were before, so undo can put them back. */
+  replaced?: { before: Flight; afterUpdatedAt: string }[]
 }
 
 /** Marks a deleted flight or import batch so the deletion propagates through sync. */

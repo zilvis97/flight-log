@@ -1,7 +1,11 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { applyImport, db, undoImport, type ImportBatch } from '../data/db'
 import { useRefData } from '../data/refContext'
+import { sync } from '../data/syncManager'
+import { archiveInboxFile, listInbox, readInboxFile, type InboxFile } from '../data/inbox'
+import { useSyncStatus } from './SettingsPage'
 import { parseFr24Csv } from '../domain/fr24'
 import { commitPlan, planImport, summarize, type ImportRow, type RowAction, type RowStatus } from '../domain/importPlan'
 import { Badge, Button, td, th } from '../components/ui'
@@ -14,6 +18,7 @@ const ACTIONS: Record<RowStatus, [RowAction, string][]> = {
   error: [['skip', 'Skip']],
 }
 type Filter = RowStatus | 'all' | 'warnings'
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export function ImportPage() {
   const ref = useRefData()
@@ -24,15 +29,50 @@ export function ImportPage() {
   const [open, setOpen] = useState<number | null>(null)
   const [result, setResult] = useState<string | null>(null)
   const batches = useLiveQuery(() => db.batches.orderBy('createdAt').reverse().toArray(), [])
+  // Inbox file under review (from the data repo), with its text for archiving.
+  const [inboxReview, setInboxReview] = useState<{ file: InboxFile; text: string } | null>(null)
+  const [inbox, setInbox] = useState<InboxFile[] | null>(null)
+  const [inboxBusy, setInboxBusy] = useState(false)
+  const status = useSyncStatus()
+  const syncOn = status.state !== 'off'
 
-  async function onFile(file: File) {
+  async function checkInbox() {
+    const repo = sync.repo()
+    if (!repo) return
+    setInboxBusy(true); setError(null)
+    try { setInbox(await listInbox(repo)); await sync.refreshInbox() } catch (e) { setError(errText(e)) }
+    setInboxBusy(false)
+  }
+  useEffect(() => { if (syncOn) void checkInbox() }, [syncOn]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function preview(text: string, name: string, source: 'csv_import' | 'email') {
     setError(null); setResult(null); setRows(null); setFilter('all')
     try {
-      const text = await file.text()
       const existing = await db.flights.toArray()
-      setFilename(file.name)
-      setRows(planImport(parseFr24Csv(text, ref, { sourceDetail: file.name }), existing, ref))
-    } catch (e) { setError(String(e instanceof Error ? e.message : e)) }
+      setFilename(name)
+      setRows(planImport(parseFr24Csv(text, ref, { sourceDetail: name, source }), existing, ref))
+    } catch (e) { setError(errText(e)); setInboxReview(null) }
+  }
+  async function onFile(file: File) { setInboxReview(null); await preview(await file.text(), file.name, 'csv_import') }
+
+  async function reviewInbox(f: InboxFile) {
+    const repo = sync.repo()
+    if (!repo) return
+    setInboxBusy(true)
+    try {
+      const text = await readInboxFile(repo, f)
+      setInboxReview({ file: f, text })
+      await preview(text, f.path, 'email')
+    } catch (e) { setError(errText(e)) }
+    setInboxBusy(false)
+  }
+
+  async function archiveReviewed(outcome: string) {
+    const repo = sync.repo()
+    if (!repo || !inboxReview) return
+    try { await archiveInboxFile(repo, inboxReview.file, inboxReview.text, outcome) } catch (e) { setError(`Imported, but could not move ${inboxReview.file.name} to inbox/processed: ${errText(e)}`) }
+    setInboxReview(null)
+    await checkInbox()
   }
 
   const update = (line: number, patch: Partial<ImportRow>) => setRows((rs) => rs!.map((r) => (r.line === line ? { ...r, ...patch } : r)))
@@ -45,6 +85,14 @@ export function ImportPage() {
     await applyImport(batch, c.add, c.update, c.newAirlines)
     setResult(`Imported ${filename}: ${batch.added} added, ${batch.updated} updated, ${batch.skipped} skipped.`)
     setRows(null)
+    if (inboxReview) await archiveReviewed(`${batch.added} added, ${batch.updated} updated, ${batch.skipped} skipped`)
+  }
+
+  async function discardInbox() {
+    if (!inboxReview || (willWrite > 0 && !window.confirm(`Move ${inboxReview.file.name} to inbox/processed without importing anything?`))) return
+    setRows(null)
+    setResult(`Skipped ${inboxReview.file.name}; it was moved to inbox/processed.`)
+    await archiveReviewed('skipped')
   }
 
   const counts = rows ? summarize(rows) : null
@@ -53,8 +101,30 @@ export function ImportPage() {
 
   return (
     <div className="space-y-6">
+      <section className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="font-semibold">Email inbox</h2>
+          <span className="text-sm text-zinc-500">CSVs your email assistant (Muse) drops into <code>inbox/</code> in your data repo</span>
+          {syncOn && <Button variant="ghost" className="ml-auto" onClick={checkInbox} disabled={inboxBusy}>{inboxBusy ? 'Checking…' : 'Refresh'}</Button>}
+        </div>
+        {!syncOn ? (
+          <p className="mt-2 text-sm text-zinc-500">Connect <Link to="/settings" className="underline">GitHub sync</Link> first; the inbox lives in the same private repo.</p>
+        ) : inbox && inbox.length === 0 ? (
+          <p className="mt-2 text-sm text-zinc-500">No new files. Ask Muse to check your email, then press Refresh.</p>
+        ) : inbox ? (
+          <ul className="mt-2 divide-y divide-zinc-200 text-sm dark:divide-zinc-800">
+            {inbox.map((f) => (
+              <li key={f.path} className="flex items-center gap-3 py-1.5">
+                <span className="font-medium">{f.name}</span>
+                {inboxReview?.file.path === f.path ? <Badge tone="upcoming">reviewing below</Badge> : <Button variant="ghost" className="ml-auto" onClick={() => reviewInbox(f)} disabled={inboxBusy}>Review</Button>}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </section>
+
       <section>
-        <h1 className="text-xl font-semibold">Import</h1>
+        <h1 className="text-xl font-semibold">Import a file</h1>
         <p className="mt-1 text-sm text-zinc-500">myFlightradar24 CSV. Nothing is saved until you confirm.</p>
         <label className="mt-4 flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-zinc-300 p-8 text-sm text-zinc-500 hover:border-zinc-500 dark:border-zinc-700"
           onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) onFile(f) }}>
@@ -74,7 +144,8 @@ export function ImportPage() {
               </button>
             ))}
             <div className="ml-auto flex gap-2">
-              <Button variant="ghost" onClick={() => setRows(null)}>Cancel</Button>
+              <Button variant="ghost" onClick={() => { setRows(null); setInboxReview(null) }}>Cancel</Button>
+              {inboxReview && <Button variant={willWrite ? 'danger' : 'ghost'} onClick={discardInbox}>{willWrite ? 'Discard file' : 'Nothing new: mark done'}</Button>}
               <Button onClick={confirm} disabled={!willWrite}>Import {willWrite} row{willWrite === 1 ? '' : 's'}</Button>
             </div>
           </div>

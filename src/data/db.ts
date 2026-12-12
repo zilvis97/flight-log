@@ -59,19 +59,29 @@ const listeners = new Set<Listener>()
 export const onLocalChange = (l: Listener) => { listeners.add(l); return () => listeners.delete(l) }
 const changed = () => listeners.forEach((l) => l())
 
-export async function applyImport(batch: ImportBatch, add: Flight[], update: Flight[], newAirlines: Airline[]) {
-  await db.transaction('rw', [db.flights, db.batches, db.customAirlines], async () => {
-    await db.batches.put(batch)
-    await db.flights.bulkPut([...add, ...update])
-    await db.customAirlines.bulkPut(newAirlines)
+export async function applyImport(batch: ImportBatch, add: Flight[], update: Flight[], newAirlines: Airline[], target: FlightDb = db) {
+  await target.transaction('rw', [target.flights, target.batches, target.customAirlines], async () => {
+    const before = await target.flights.bulkGet(update.map((f) => f.id))
+    const replaced = update.flatMap((f, i) => (before[i] ? [{ before: before[i]!, afterUpdatedAt: f.updatedAt }] : []))
+    await target.batches.put({ ...batch, replaced })
+    await target.flights.bulkPut([...add, ...update])
+    await target.customAirlines.bulkPut(newAirlines)
   })
   changed()
 }
 
-/** Undo = delete every flight created by the batch (updates made to older flights are kept). */
+/**
+ * Undo = delete every flight the batch created, and put back flights it overwrote
+ * (unless they were edited again afterwards; those later edits win).
+ */
 export async function undoImport(batchId: string, target: FlightDb = db, deletedAt = new Date().toISOString()) {
   await target.transaction('rw', [target.flights, target.batches, target.tombstones], async () => {
     const ids = (await target.flights.where('importBatchId').equals(batchId).primaryKeys()) as string[]
+    const batch = await target.batches.get(batchId)
+    for (const r of batch?.replaced ?? []) {
+      const now = await target.flights.get(r.before.id)
+      if (now && now.updatedAt === r.afterUpdatedAt) await target.flights.put({ ...r.before, updatedAt: deletedAt })
+    }
     await target.tombstones.bulkPut([...ids, batchId].map((id) => ({ id, deletedAt })))
     await target.flights.bulkDelete(ids)
     await target.batches.delete(batchId)

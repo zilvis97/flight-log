@@ -97,6 +97,14 @@ export function planImport(parsed: ParsedRow[], existing: Flight[], ref: RefData
     }
     const { flight, warnings } = toFlight(p.input, ref, `tmp-${p.line}`, null)
     base.warnings.push(...warnings)
+    // A cancellation for a booking already logged (same flight number/route/±1 day) updates it instead of adding a second record.
+    const cancels = flight.status === 'cancelled' && flight.flightNumber
+      ? pool.find((f) => f.status !== 'cancelled' && isSameFlight(f, { ...flight, status: f.status }) && f.flightNumber === flight.flightNumber)
+      : undefined
+    if (cancels) {
+      rows.push({ ...base, warnings: [...base.warnings, `cancels your logged ${cancels.flightNumber} on ${cancels.departureDateLocal}`], status: 'conflict', action: 'replace', flight, match: cancels, diffs: [{ field: 'status', existing: cancels.status, incoming: 'cancelled', kind: 'differs' }, ...diffFlights(cancels, flight)] })
+      continue
+    }
     const matches = pool.filter((f) => isSameFlight(f, flight)).sort((a, b) => matchScore(b, flight) - matchScore(a, flight))
     const match = matches[0] ?? null
     if (!match) {
