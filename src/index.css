@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+@layer base {
+  :root { color-scheme: light dark; }
+  body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+  .tabular { font-variant-numeric: tabular-nums; }
+}
+
+.map-tip .maplibregl-popup-content { font-size: 12px; line-height: 1.4; padding: 6px 9px; border-radius: 6px; background: #fff; color: #191919; box-shadow: 0 2px 8px rgb(0 0 0 / .15); }
+.map-tip .maplibregl-popup-tip { display: none; }
+@media (prefers-color-scheme: dark) {
+  .map-tip .maplibregl-popup-content { background: #232323; color: #efefef; }
+}

@@ -1,0 +1,6 @@
+{
+  "_doc": "Field corrections applied to upstream airport rows, keyed by ICAO.",
+  "airports": {
+    "LTFM": { "city": "Istanbul" }
+  }
+}

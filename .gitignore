@@ -1,0 +1,8 @@
+node_modules
+dist
+scripts/.cache
+.DS_Store
+*.tsbuildinfo
+# Personal flight history: never commit to the public app repo (tests skip seed cases without them)
+seed/
+*.private.test.ts

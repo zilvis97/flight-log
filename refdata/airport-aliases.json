@@ -1,0 +1,8 @@
+{
+  "_doc": "Historical/reassigned airport codes. When a code appears on a flight dated within [validFrom, validTo], it resolves to targetIcao. Checked before normal ICAO/IATA lookup.",
+  "aliases": [
+    { "code": "REP", "codeType": "iata", "targetIcao": "VDSA", "validFrom": "2023-10-16", "note": "Old Siem Reap airport closed; REP traffic moved to SAI" },
+    { "code": "VDSR", "codeType": "icao", "targetIcao": "VDSA", "validFrom": "2023-10-16", "note": "Old Siem Reap airport closed" },
+    { "code": "IST", "codeType": "iata", "targetIcao": "LTBA", "validTo": "2019-04-05", "note": "IST meant Ataturk until the move to Istanbul Airport (LTFM)" }
+  ]
+}
