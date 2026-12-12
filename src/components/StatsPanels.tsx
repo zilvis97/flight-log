@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import type { RefData } from '../domain/refdata'
-import { KM_PER_MILE, MOON_KM, type Row, type Stats } from '../domain/stats'
+import { KM_PER_MILE, MOON_KM, type Row, type StatKind, type Stats } from '../domain/stats'
 import { code } from '../format'
 
 const fmt = new Intl.NumberFormat('en')
@@ -46,28 +47,38 @@ function Panel({ title, count, children }: { title: string; count?: number; chil
   )
 }
 
-export function StatsPanels({ s, refData: ref }: { s: Stats; refData: RefData }) {
+export function StatsPanels({ s, refData: ref, years = [] }: { s: Stats; refData: RefData; years?: string[] }) {
   const hours = Math.floor(s.minutes / 60)
   const route = (f: NonNullable<Stats['longest']>) => `${f.flight.flightNumber ?? ''} ${code(ref, f.flight.originId)} → ${code(ref, f.flight.destinationId)} · ${fmt.format(Math.round(f.km))} km`.trim()
-  const hero: [string, string, string][] = [
-    [fmt.format(s.flights), 'flights', `${fmt.format(s.domestic)} domestic · ${fmt.format(s.international)} international`],
-    [fmt.format(s.km), 'km', `${fmt.format(Math.round(s.km / KM_PER_MILE))} mi · ${fmt2.format(s.km / MOON_KM)}× to the Moon`],
-    [`${fmt.format(hours)}h ${s.minutes % 60}m`, 'in the air', `${fmt1.format(s.minutes / 1440)} days${s.flightsWithoutDuration ? ` · ${s.flightsWithoutDuration} without duration` : ''}`],
-    [fmt.format(s.airports.length), 'airports', `${fmt.format(s.countries.length)} countries · ${fmt.format(s.airlines.length)} airlines`],
+  const to = (stat: StatKind) => `/flights?stat=${stat}${years.length ? `&years=${[...years].sort().join(',')}` : ''}`
+  // Secondary links sit above the card's stretched main link (z-10), so both are clickable.
+  const sub = (stat: StatKind, text: string) => <Link to={to(stat)} className="relative z-10 hover:text-zinc-900 hover:underline dark:hover:text-zinc-100">{text}</Link>
+  const hero: [StatKind, string, string, ReactNode][] = [
+    ['flights', fmt.format(s.flights), 'flights', <>{sub('domestic', `${fmt.format(s.domestic)} domestic`)} · {sub('international', `${fmt.format(s.international)} international`)}</>],
+    ['km', fmt.format(s.km), 'km', `${fmt.format(Math.round(s.km / KM_PER_MILE))} mi · ${fmt2.format(s.km / MOON_KM)}× to the Moon`],
+    ['time', `${fmt.format(hours)}h ${s.minutes % 60}m`, 'in the air', `${fmt1.format(s.minutes / 1440)} days${s.flightsWithoutDuration ? ` · ${s.flightsWithoutDuration} without duration` : ''}`],
+    ['airports', fmt.format(s.airports.length), 'airports', <>{sub('countries', `${fmt.format(s.countries.length)} countries`)} · {sub('airlines', `${fmt.format(s.airlines.length)} airlines`)}</>],
   ]
   return (
     <div className="space-y-4">
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {hero.map(([v, unit, sub]) => (
-          <div key={unit} className={card}>
+        {hero.map(([stat, v, unit, subline]) => (
+          <div key={unit} className={`${card} relative transition-colors hover:border-zinc-400 dark:hover:border-zinc-600`}>
             <dt className="sr-only">{unit}</dt>
-            <dd><span className="tabular text-3xl font-semibold tracking-tight">{v}</span> <span className="text-zinc-500">{unit}</span></dd>
-            <dd className="mt-1 text-sm text-zinc-500">{sub}</dd>
+            <dd>
+              <Link to={to(stat)} className="after:absolute after:inset-0 after:rounded-lg">
+                <span className="tabular text-3xl font-semibold tracking-tight">{v}</span> <span className="text-zinc-500">{unit}</span>
+              </Link>
+            </dd>
+            <dd className="mt-1 text-sm text-zinc-500">{subline}</dd>
           </div>
         ))}
       </dl>
       {s.longest && s.shortest && (
-        <p className="text-sm text-zinc-500">Longest: <span className="text-zinc-800 dark:text-zinc-200">{route(s.longest)}</span> · Shortest: <span className="text-zinc-800 dark:text-zinc-200">{route(s.shortest)}</span></p>
+        <p className="text-sm text-zinc-500">
+          Longest: <Link to={`/flights/${s.longest.flight.id}`} className="text-zinc-800 hover:underline dark:text-zinc-200">{route(s.longest)}</Link>
+          {' · '}Shortest: <Link to={`/flights/${s.shortest.flight.id}`} className="text-zinc-800 hover:underline dark:text-zinc-200">{route(s.shortest)}</Link>
+        </p>
       )}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

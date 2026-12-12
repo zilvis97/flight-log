@@ -195,7 +195,7 @@ export function MapPage() {
         </div>
       </div>
 
-      <StatsPanels s={stats} refData={ref} />
+      <StatsPanels s={stats} refData={ref} years={selYears} />
     </div>
   )
 }

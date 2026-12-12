@@ -103,3 +103,51 @@ export function computeStats(all: Flight[], ref: RefData, opts: { years?: string
     countries: top(countries),
   }
 }
+
+export const STAT_KINDS = ['flights', 'domestic', 'international', 'km', 'time', 'airports', 'countries', 'airlines'] as const
+export type StatKind = (typeof STAT_KINDS)[number]
+export const isStatKind = (s: string | null): s is StatKind => STAT_KINDS.includes(s as StatKind)
+
+export interface Contribution {
+  flight: Flight
+  /** What this flight adds to the stat: 1 flight, km, minutes, or number of firsts. */
+  value: number
+  /** For airports/countries/airlines: what this flight reached for the first time. */
+  firsts?: string[]
+}
+
+/**
+ * The flights behind one headline stat (same filter as computeStats), each with its contribution,
+ * in the stat's natural order ascending: date for counts and firsts, size for km and time.
+ * Flights without a known duration have no time contribution and are left out of 'time'.
+ */
+export function statFlights(all: Flight[], ref: RefData, kind: StatKind, opts: { years?: string[]; now?: Date } = {}): Contribution[] {
+  const flights = all
+    .filter((f) => effectiveStatus(f, opts.now) === 'flown' && (!opts.years?.length || opts.years.includes(f.departureDateLocal.slice(0, 4))))
+    .sort((a, b) => (a.departureUtc ?? a.departureDateLocal).localeCompare(b.departureUtc ?? b.departureDateLocal) || a.departureDateLocal.localeCompare(b.departureDateLocal))
+  const out: Contribution[] = []
+  const seen = new Set<string>()
+  const regionName = new Intl.DisplayNames(['en'], { type: 'region' })
+  for (const f of flights) {
+    const o = ref.airport(f.originId), d = ref.airport(f.destinationId)
+    if (!o || !d) continue
+    const domestic = !!o.country && o.country === d.country
+    switch (kind) {
+      case 'flights': out.push({ flight: f, value: 1 }); break
+      case 'domestic': if (domestic) out.push({ flight: f, value: 1 }); break
+      case 'international': if (!domestic) out.push({ flight: f, value: 1 }); break
+      case 'km': out.push({ flight: f, value: distanceKm(o, d) }); break
+      case 'time': if (f.durationMinutes != null) out.push({ flight: f, value: f.durationMinutes }); break
+      default: {
+        const items: [string, string][] =
+          kind === 'airports' ? [o, d].map((a) => [a.icao, a.iata ?? a.icao])
+          : kind === 'countries' ? [o, d].filter((a) => a.country).map((a) => [a.country!, (() => { try { return regionName.of(a.country!) ?? a.country! } catch { return a.country! } })()])
+          : (() => { const al = ref.airline(f.airlineId); return al ? [[al.id, al.name]] as [string, string][] : [] })()
+        const firsts = items.filter(([k]) => !seen.has(k) && (seen.add(k), true)).map(([, label]) => label)
+        if (firsts.length) out.push({ flight: f, value: firsts.length, firsts })
+      }
+    }
+  }
+  if (kind === 'km' || kind === 'time') out.sort((a, b) => a.value - b.value)
+  return out
+}
